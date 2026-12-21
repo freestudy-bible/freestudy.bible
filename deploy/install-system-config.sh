@@ -44,6 +44,8 @@ FILES=(
   "deploy/nginx/cms.bible-and-beyond.com.conf:/etc/nginx/sites-available/cms.bible-and-beyond.com"
   "deploy/nginx/freestudy.bible.conf:/etc/nginx/sites-available/freestudy.bible"
   "deploy/nginx/cms.freestudy.bible.conf:/etc/nginx/sites-available/cms.freestudy.bible"
+  "deploy/nginx/bible.orcas.church.conf:/etc/nginx/sites-available/bible.orcas.church"
+  "deploy/nginx/community.orcas.church.conf:/etc/nginx/sites-available/community.orcas.church"
   "deploy/php-fpm/bible-and-beyond.conf:/etc/php/8.4/fpm/pool.d/bible-and-beyond.conf"
 )
 
@@ -59,13 +61,20 @@ for entry in "${FILES[@]}"; do
   fi
 done
 
-# Sites switched on only once their certificate and key are installed (by hand, from Namecheap): nginx refuses
+# Sites switched on only once their certificate and key are installed (by hand from Namecheap, or from Let's Encrypt): nginx refuses
 # to start with a missing certificate file. Each is "site name in sites-available".
+# Those in LETSENCRYPT_SITES use Let's Encrypt certificates (deploy/get-letsencrypt-certificate.sh).
 OPTIONAL_SITES=(freestudy.bible cms.freestudy.bible)
+LETSENCRYPT_SITES=(bible.orcas.church community.orcas.church)
 enabled_links=()
-for site in "${OPTIONAL_SITES[@]}"; do
-  certificate="/etc/ssl/bible-and-beyond/$site.fullchain.crt"
-  key="/etc/ssl/private/$site.key"
+for site in "${OPTIONAL_SITES[@]}" "${LETSENCRYPT_SITES[@]}"; do
+  if [[ " ${LETSENCRYPT_SITES[*]} " == *" $site "* ]]; then
+    certificate="/etc/letsencrypt/live/$site/fullchain.pem"
+    key="/etc/letsencrypt/live/$site/privkey.pem"
+  else
+    certificate="/etc/ssl/bible-and-beyond/$site.fullchain.crt"
+    key="/etc/ssl/private/$site.key"
+  fi
   link="/etc/nginx/sites-enabled/$site"
   if [ -f "$certificate" ] && [ -f "$key" ]; then
     if [ ! -L "$link" ]; then
