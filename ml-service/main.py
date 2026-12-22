@@ -157,6 +157,7 @@ import document_import
 import editor_images
 import direct_posts
 import accounts
+import group_cards
 import head_shots
 import two_step
 import planning_center
@@ -1282,6 +1283,8 @@ class CardSendRequest(CardStyleRequest):
   message: str | None = MESSAGE_FIELD
   # When to send it (with its offset from UTC), and the sender's time zone; left out, or now, it goes at once.
   send_at: datetime | None = None
+  # "Send me a copy": to the sender's own confirmed address, when the card goes.
+  send_copy: bool = False
   timezone: str | None = Field(default=None, max_length=64)
 
 
@@ -1298,7 +1301,7 @@ def day_card_send(body: CardSendRequest, request: Request):
       "background_id": body.background, "recipient_id": body.recipient_id, "email_address": body.email,
       "saved_card_id": body.saved_card_id, "editing_card_id": body.card_id, "message_html": body.message,
       "style": body.verse_style(), "align": body.align, "orientation": body.orientation, "position": body.position,
-      "send_video": body.send_video,
+      "send_video": body.send_video, "send_copy": body.send_copy,
     }
     later = scheduled_cards.later_moment(body.send_at)
     if later is not None:
@@ -1831,9 +1834,23 @@ def saved_cards_delete(card_id: int, request: Request):
 
 @app.get("/scheduled-cards")
 def scheduled_cards_list(request: Request):
-  """The member's cards waiting to be sent, and those that went or failed lately (scheduled_cards.py)."""
+  """The member's cards waiting to be sent, and those that went or failed lately (scheduled_cards.py), and the cards
+  their groups' scheduled messages will carry (group_cards.py)."""
   user = require_user(request, "Please log in to see your cards.")
-  return {"cards": scheduled_cards.list_scheduled(user["id"])}
+  return {"cards": scheduled_cards.list_scheduled(user["id"]), "group_cards": group_cards.list_scheduled(user["id"])}
+
+
+@app.get("/scheduled-group-cards/{schedule_id}/thumbnail")
+def scheduled_group_cards_thumbnail(schedule_id: int, request: Request):
+  user = require_user(request, "Please log in to see your cards.")
+  try:
+    path = group_cards.thumbnail(user["id"], schedule_id)
+  except custom_cards.CardProblem as problem:
+    raise HTTPException(status_code=problem.status_code, detail=str(problem))
+  return FileResponse(
+    path, media_type="image/jpeg",
+    headers={"Cache-Control": "private, max-age=31536000", "X-Content-Type-Options": "nosniff"},
+  )
 
 
 @app.get("/scheduled-cards/{scheduled_id}/thumbnail")
@@ -2220,6 +2237,9 @@ class ContactRequest(BaseModel):
   # The message as the editor (Quill) writes it: a little HTML, cleaned before use.
   message: str
   recaptcha_token: str = ""
+  # "Send me a copy": only for a logged-in member, to their own confirmed address (never to the address typed, which
+  # could be anyone's).
+  send_copy: bool = False
 
 
 @app.post("/contact")
@@ -2230,7 +2250,8 @@ def contact(request: ContactRequest, http_request: Request):
   try:
     values = check_message(request.name, request.email, request.phone, request.message)
     verify_recaptcha(request.recaptcha_token, remote_address)
-    send_contact_message(values)
+    member = user_for_token(http_request.cookies.get(SESSION_COOKIE)) if request.send_copy else None
+    copied = send_contact_message(values, member["email"] if member and member["email"] and member["email_verified"] else "")
   except ContactProblem as problem:
     raise HTTPException(status_code=problem.status_code, detail=str(problem))
   except MailUnavailable as problem:
@@ -2239,7 +2260,7 @@ def contact(request: ContactRequest, http_request: Request):
       status_code=502,
       detail="Your message could not be sent right now. Please try again later.",
     )
-  return {"sent": True}
+  return {"sent": True, "copied": bool(copied)}
 
 
 SESSION_COOKIE = "session"
@@ -3029,6 +3050,8 @@ class ConversationPostRequest(BaseModel):
   # at once and makes the request private.
   share_with: str | None = Field(default=None, max_length=10)
   share_group_id: int | None = None
+  # With share_with: "Send me a copy" of that email (nothing of it is kept).
+  send_copy: bool = False
   # Conversations: a post to one member (direct_posts.py) instead of everyone; ignored on a change (it never moves).
   recipient_id: int | None = None
   # Conversations: a post to one of the member's groups (only its members see it); ignored on a change.
@@ -3144,7 +3167,7 @@ def conversations_create(body: ConversationPostRequest, request: Request, backgr
     raise HTTPException(status_code=problem.status_code, detail=str(problem))
   # A request for a group or its leader goes at once, after the answer (the page never waits for the mail server).
   if share_is_due(post["id"]):
-    background.add_task(send_shared_request, post["id"])
+    background.add_task(send_shared_request, post["id"], body.send_copy)
   if post["recipient"]:
     # A post to one member: the first time, their request to accept or decline; once accepted, a note it came.
     background.add_task(direct_posts.notify_post, post["id"])
@@ -3170,7 +3193,7 @@ def conversations_update(post_id: int, body: ConversationPostRequest, request: R
   except ConversationProblem as problem:
     raise HTTPException(status_code=problem.status_code, detail=str(problem))
   if share_is_due(post["id"]):
-    background.add_task(send_shared_request, post["id"])
+    background.add_task(send_shared_request, post["id"], body.send_copy)
   return {"post": post}
 
 
